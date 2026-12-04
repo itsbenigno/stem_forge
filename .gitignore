@@ -2,6 +2,7 @@
 .DS_Store
 *.xcuserdatad
 *.xcworkspace
+*.dmg
 
 # Swift Package Manager & App Bundle
 IsolatedStemsApp/.build/
