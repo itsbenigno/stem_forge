@@ -31,35 +31,44 @@ Load any **MP3, FLAC, WAV, M4A, AIFF, AAC, or OGG** file, isolate stems using st
 ## Requirements
 
 - **macOS 14.0+** on **Apple Silicon** (M1 / M2 / M3 / M4)
-- **Swift 6 / Xcode Command Line Tools**
-- **Python 3.10–3.13**
+- **Python 3.10–3.13** (`brew install python@3.13` or from [python.org](https://www.python.org/downloads/))
 - **FFmpeg** (`brew install ffmpeg`)
+- **Swift 6 / Xcode Command Line Tools** *(only required when building from source)*
 
 ---
 
-## Setup & Build
+## Installation (DMG)
 
-1. **Create the Python virtual environment and install dependencies:**
+1. Open `StemForge-1.0.0-arm64.dmg` and drag **StemForge.app** into **Applications**.
+2. Launch **StemForge**. On first launch, the app automatically creates an isolated Python virtual environment in `~/Library/Application Support/StemForge/.venv` and installs the required AI dependencies (`PyTorch`, `Demucs`, `audio-separator`).
 
-```bash
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-```
+> **Note:** Model weights are not bundled in the app or repository. On first separation run, the selected models are downloaded automatically and cached in `~/Library/Application Support/StemForge/Models`.
 
-2. **Build the macOS `.app` bundle:**
+---
+
+## Build from Source
+
+1. **Build the macOS `.app` bundle** (bundles the separation engine and `requirements.txt` inside `StemForge.app`):
 
 ```bash
 chmod +x build_app.sh
 ./build_app.sh
 ```
 
-3. **Launch the app:**
+2. **Launch the app:**
 
 ```bash
 open StemForge.app
 ```
 
-> **Note:** Model weights are not bundled in the repository. On first run, the selected models are downloaded automatically and cached in `~/Library/Application Support/StemForge/Models`.
+3. **(Optional) Create the distributable `.dmg` installer:**
+
+```bash
+chmod +x build_dmg.sh
+./build_dmg.sh
+```
+
+> **Developer Tip:** If you prefer to use a local `.venv` inside the repository folder (`python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`), StemForge will detect and use it automatically. Otherwise, it manages its own `.venv` under `~/Library/Application Support/StemForge/.venv`.
 
 ---
 

@@ -77,7 +77,7 @@ struct StemForgeApp: App {
                     NotificationCenter.default.post(name: .openAudioFileRequested, object: nil)
                 }
                 .keyboardShortcut("o", modifiers: .command)
-                .disabled(runner.isRunning)
+                .disabled(runner.isRunning || !runner.environmentState.isReady)
             }
             CommandGroup(after: .saveItem) {
                 Button("Export Recreated Mix…") {

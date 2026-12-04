@@ -32,7 +32,7 @@ struct ContentView: View {
         .toolbarBackground(.hidden, for: .windowToolbar)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                if let lastURL = uiState.lastInputURL, !runner.isRunning, !mixer.stems.isEmpty {
+                if let lastURL = uiState.lastInputURL, !runner.isRunning, runner.environmentState.isReady, !mixer.stems.isEmpty {
                     Button {
                         startSeparation(url: lastURL)
                     } label: {
@@ -46,7 +46,7 @@ struct ContentView: View {
                 } label: {
                     Label("Open Audio…", systemImage: "plus")
                 }
-                .disabled(runner.isRunning)
+                .disabled(runner.isRunning || !runner.environmentState.isReady)
                 .help("Open an audio file (⌘O)")
 
                 if !mixer.stems.isEmpty {
@@ -87,7 +87,7 @@ struct ContentView: View {
             Text(uiState.alertMessage ?? runner.errorMessage ?? mixer.exportError ?? "")
         }
         .onReceive(NotificationCenter.default.publisher(for: .openAudioFileRequested)) { _ in
-            guard !runner.isRunning else { return }
+            guard !runner.isRunning, runner.environmentState.isReady else { return }
             openAudioFilePanel()
         }
         .onReceive(NotificationCenter.default.publisher(for: .togglePlayPauseRequested)) { _ in
@@ -149,9 +149,9 @@ struct ContentView: View {
 
                     HStack(spacing: 6) {
                         Circle()
-                            .fill(.green)
+                            .fill(environmentStatusColor)
                             .frame(width: 7, height: 7)
-                        Text(runner.deviceName)
+                        Text(environmentStatusLabel)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -230,15 +230,27 @@ struct ContentView: View {
             Divider()
 
             ZStack {
-                if runner.isRunning {
-                    progressView
-                } else if mixer.stems.isEmpty {
-                    emptyDropZone
-                } else {
-                    mixerWorkspace
+                switch runner.environmentState {
+                case .checking:
+                    environmentSetupView(
+                        status: "Checking Python environment…",
+                        detail: "Preparing StemForge separation engine"
+                    )
+                case .settingUp(let status, let detail):
+                    environmentSetupView(status: status, detail: detail)
+                case .failed(let message) where mixer.stems.isEmpty:
+                    environmentFailedView(message: message)
+                default:
+                    if runner.isRunning {
+                        progressView
+                    } else if mixer.stems.isEmpty {
+                        emptyDropZone
+                    } else {
+                        mixerWorkspace
+                    }
                 }
 
-                if uiState.isDropTargeted && !runner.isRunning {
+                if uiState.isDropTargeted && !runner.isRunning && runner.environmentState.isReady {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2.5, dash: [8, 5]))
                         .background(
@@ -251,6 +263,125 @@ struct ContentView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    private var environmentStatusColor: Color {
+        switch runner.environmentState {
+        case .ready: return .green
+        case .checking, .settingUp: return .orange
+        case .failed: return .red
+        }
+    }
+
+    private var environmentStatusLabel: String {
+        switch runner.environmentState {
+        case .ready: return runner.deviceName
+        case .checking, .settingUp: return "Setting up Python engine…"
+        case .failed: return "Python setup required"
+        }
+    }
+
+    private func environmentSetupView(status: String, detail: String) -> some View {
+        VStack(spacing: 20) {
+            VStack(spacing: 16) {
+                ZStack {
+                    Circle()
+                        .fill(Color.accentColor.opacity(0.12))
+                        .frame(width: 64, height: 64)
+                    Image(systemName: "gearshape.2.fill")
+                        .font(.system(size: 28, weight: .medium))
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(Color.accentColor)
+                }
+
+                VStack(spacing: 6) {
+                    Text("First-Time Engine Setup")
+                        .font(.title3.weight(.semibold))
+                    Text(status)
+                        .font(.headline)
+                        .multilineTextAlignment(.center)
+                }
+
+                ProgressView()
+                    .progressViewStyle(.linear)
+                    .frame(maxWidth: 380)
+
+                Text(detail)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 420)
+
+                Text("StemForge is creating its isolated Python environment in Application Support. This only happens once and takes 1–2 minutes.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 400)
+
+                Button("Cancel", role: .cancel) {
+                    runner.cancelEnvironmentSetup()
+                }
+                .buttonStyle(.bordered)
+                .padding(.top, 2)
+            }
+            .padding(28)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.6))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+            )
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func environmentFailedView(message: String) -> some View {
+        VStack(spacing: 20) {
+            VStack(spacing: 14) {
+                ZStack {
+                    Circle()
+                        .fill(Color.orange.opacity(0.14))
+                        .frame(width: 64, height: 64)
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 28, weight: .medium))
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(.orange)
+                }
+
+                Text("Python Environment Setup Required")
+                    .font(.title3.weight(.semibold))
+
+                Text(message)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: 460)
+
+                Button("Retry Setup") {
+                    runner.startEnvironmentSetup()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .padding(.top, 4)
+            }
+            .padding(28)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.6))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+            )
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var emptyDropZone: some View {
@@ -457,7 +588,7 @@ struct ContentView: View {
     }
 
     private func handleDrop(providers: [NSItemProvider]) -> Bool {
-        guard !runner.isRunning else { return false }
+        guard !runner.isRunning, runner.environmentState.isReady else { return false }
         for provider in providers {
             if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
                 provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
