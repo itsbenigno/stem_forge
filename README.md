@@ -32,7 +32,6 @@ Load any **MP3, FLAC, WAV, M4A, AIFF, AAC, or OGG** file, isolate stems using st
 
 - **macOS 14.0+** on **Apple Silicon** (M1 / M2 / M3 / M4)
 - **Python 3.10–3.13** (`brew install python@3.13` or from [python.org](https://www.python.org/downloads/))
-- **FFmpeg** (`brew install ffmpeg`)
 - **Swift 6 / Xcode Command Line Tools** *(only required when building from source)*
 
 ---
@@ -40,7 +39,7 @@ Load any **MP3, FLAC, WAV, M4A, AIFF, AAC, or OGG** file, isolate stems using st
 ## Installation (DMG)
 
 1. Open `StemForge-1.0.0-arm64.dmg` and drag **StemForge.app** into **Applications**.
-2. Launch **StemForge**. On first launch, the app automatically creates an isolated Python virtual environment in `~/Library/Application Support/StemForge/.venv` and installs the required AI dependencies (`PyTorch`, `Demucs`, `audio-separator`).
+2. Launch **StemForge**. On first launch, the app automatically creates an isolated Python virtual environment in `~/Library/Application Support/StemForge/.venv` and installs all required dependencies (`PyTorch`, `Demucs`, `audio-separator`, `onnxruntime`, and a bundled `FFmpeg` binary via `imageio-ffmpeg` — no Homebrew needed).
 
 > **Note:** Model weights are not bundled in the app or repository. On first separation run, the selected models are downloaded automatically and cached in `~/Library/Application Support/StemForge/Models`.
 

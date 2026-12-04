@@ -465,13 +465,21 @@ final class AudioMixerEngine: ObservableObject {
             return
         }
 
-        // Convert WAV -> FLAC / MP3 / M4A via ffmpeg
-        guard let ffmpegPath = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"]
-            .first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+        // Convert WAV -> FLAC / MP3 / M4A via ffmpeg (system or StemForge managed .venv)
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        let managedFFmpeg = appSupport?.appendingPathComponent("StemForge/.venv/bin/ffmpeg").path
+        let ffmpegCandidates = [
+            "/opt/homebrew/bin/ffmpeg",
+            "/usr/local/bin/ffmpeg",
+            "/usr/bin/ffmpeg",
+            managedFFmpeg,
+        ].compactMap { $0 }
+
+        guard let ffmpegPath = ffmpegCandidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
             throw NSError(
                 domain: "StemForge",
                 code: 3,
-                userInfo: [NSLocalizedDescriptionKey: "ffmpeg was not found. Install ffmpeg (e.g. brew install ffmpeg) or export as WAV."]
+                userInfo: [NSLocalizedDescriptionKey: "ffmpeg was not found. Re-run StemForge setup or install ffmpeg (brew install ffmpeg), or export as WAV."]
             )
         }
 

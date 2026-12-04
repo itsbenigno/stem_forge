@@ -11,6 +11,40 @@ final class ContentUIState: ObservableObject {
     @Published var alertMessage: String?
     @Published var lastInputURL: URL?
     @Published var showUserGuide: Bool = false
+
+    private var spacebarMonitor: Any?
+
+    func installSpacebarMonitor(mixer: AudioMixerEngine, runner: SeparationRunner) {
+        removeSpacebarMonitor()
+        spacebarMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak mixer, weak runner] event in
+            guard event.keyCode == 49,
+                  !event.isARepeat,
+                  event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty else {
+                return event
+            }
+            let handled = MainActor.assumeIsolated { () -> Bool in
+                guard let self, let mixer, let runner,
+                      !mixer.stems.isEmpty,
+                      !runner.isRunning,
+                      !self.showUserGuide,
+                      NSApp.modalWindow == nil,
+                      NSApp.keyWindow?.attachedSheet == nil,
+                      !(NSApp.keyWindow?.firstResponder is NSTextView) else {
+                    return false
+                }
+                mixer.togglePlayPause()
+                return true
+            }
+            return handled ? nil : event
+        }
+    }
+
+    func removeSpacebarMonitor() {
+        if let monitor = spacebarMonitor {
+            NSEvent.removeMonitor(monitor)
+            spacebarMonitor = nil
+        }
+    }
 }
 
 struct ContentView: View {
@@ -114,6 +148,12 @@ struct ContentView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .showUserGuideRequested)) { _ in
             uiState.showUserGuide = true
+        }
+        .onAppear {
+            uiState.installSpacebarMonitor(mixer: mixer, runner: runner)
+        }
+        .onDisappear {
+            uiState.removeSpacebarMonitor()
         }
     }
 

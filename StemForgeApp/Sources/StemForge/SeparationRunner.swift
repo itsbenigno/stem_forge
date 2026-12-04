@@ -334,6 +334,21 @@ final class SeparationRunner: ObservableObject {
                 return
             }
 
+            // Expose bundled imageio-ffmpeg binary as .venv/bin/ffmpeg so ffmpeg works without Homebrew
+            let linkFFmpegScript = """
+            import os, pathlib, imageio_ffmpeg
+            src = imageio_ffmpeg.get_ffmpeg_exe()
+            dst = pathlib.Path(r'\(venvDir.appendingPathComponent("bin/ffmpeg").path)')
+            if dst.exists() or dst.is_symlink():
+                dst.unlink()
+            os.symlink(src, dst)
+            """
+            _ = await self.runSetupCommand(
+                executable: venvPython,
+                arguments: ["-c", linkFFmpegScript]
+            ) { _ in }
+
+            if Task.isCancelled { return }
             try? expectedStamp.write(to: stampURL, atomically: true, encoding: .utf8)
             self.setupTask = nil
             self.environmentState = .ready
@@ -504,8 +519,9 @@ final class SeparationRunner: ObservableObject {
 
         var env = ProcessInfo.processInfo.environment
         env["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
+        let pyBinDir = URL(fileURLWithPath: paths.python).deletingLastPathComponent().path
         let currentPath = env["PATH"] ?? "/usr/bin:/bin"
-        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:\(currentPath)"
+        env["PATH"] = "\(pyBinDir):/opt/homebrew/bin:/usr/local/bin:\(currentPath)"
         proc.environment = env
 
         let stdoutPipe = Pipe()

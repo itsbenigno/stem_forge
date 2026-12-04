@@ -16,6 +16,7 @@ import argparse
 import contextlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -84,10 +85,22 @@ def tqdm_progress_bridge(stage_name: str, label: str, start_pct: float, end_pct:
         tqdm_std.tqdm = orig_std_tqdm
 
 
+def resolve_ffmpeg() -> str:
+    """Return a working ffmpeg binary, falling back to imageio-ffmpeg bundled binary."""
+    system_ffmpeg = shutil.which("ffmpeg")
+    if system_ffmpeg:
+        return system_ffmpeg
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return "ffmpeg"
+
+
 def convert_to_wav_44k(input_path: Path, output_wav: Path) -> Tuple[int, int]:
     """Decode any MP3/FLAC/M4A/WAV to 44.1kHz stereo float32 WAV using ffmpeg."""
     cmd = [
-        "ffmpeg",
+        resolve_ffmpeg(),
         "-y",
         "-i",
         str(input_path),
