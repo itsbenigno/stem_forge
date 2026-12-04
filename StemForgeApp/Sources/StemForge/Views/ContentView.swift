@@ -304,7 +304,7 @@ struct ContentView: View {
 
                 ProgressView()
                     .progressViewStyle(.linear)
-                    .frame(maxWidth: 380)
+                    .frame(width: 440)
 
                 Text(detail)
                     .font(.caption.monospaced())
@@ -312,13 +312,18 @@ struct ContentView: View {
                     .lineLimit(2)
                     .truncationMode(.middle)
                     .multilineTextAlignment(.center)
-                    .frame(maxWidth: 420)
+                    .padding(.horizontal, 12)
+                    .frame(width: 440, height: 48, alignment: .center)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.primary.opacity(0.04))
+                    )
 
                 Text("StemForge is creating its isolated Python environment in Application Support. This only happens once and takes 1–2 minutes.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                    .frame(maxWidth: 400)
+                    .frame(width: 440)
 
                 Button("Cancel", role: .cancel) {
                     runner.cancelEnvironmentSetup()
@@ -326,7 +331,8 @@ struct ContentView: View {
                 .buttonStyle(.bordered)
                 .padding(.top, 2)
             }
-            .padding(28)
+            .padding(32)
+            .frame(width: 520)
             .background(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(Color(nsColor: .controlBackgroundColor).opacity(0.6))
