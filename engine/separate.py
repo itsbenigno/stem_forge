@@ -2,12 +2,12 @@
 """
 StemForge — Apple Silicon Multi-Model Audio Source Separation Engine
 Supports:
-  - ensemble: BS-RoFormer + MDX-Net + HTDemucs 6s (Best-of-3, 6 stems)
-  - fast_ensemble: MDX-Net + HTDemucs 6s (Fast 6 stems with bleed cleanup)
-  - htdemucs: Meta HTDemucs 6s only (6 stems)
-  - bs_roformer: BS-RoFormer only (2 stems: vocals + instrumental)
-  - mdx_net: UVR-MDX-NET-Inst_HQ_3 only (2 stems: vocals + instrumental)
-  - vocals_pro: BS-RoFormer + MDX-Net ensemble (2 stems: vocals + instrumental)
+  - htdemucs: 6 Stems — Fast (Meta HTDemucs 6s)
+  - bs_roformer_sw: 6 Stems — Best Quality (BS-RoFormer-SW)
+  - studio_6s: 6 Stems — Studio A/B Compare (BS-RoFormer-SW + BS-RoFormer 1297 + Meta HTDemucs 6s, pure outputs)
+  - mdx_net: 2 Stems — Fast (UVR-MDX-NET-Inst_HQ_3)
+  - bs_roformer: 2 Stems — Best Quality (BS-RoFormer 1297, SDR 12.98 dB)
+  - studio_2s: 2 Stems — Studio A/B Compare (BS-RoFormer 1297 + UVR-MDX-NET-Inst_HQ_3, pure outputs)
 """
 
 from __future__ import annotations
@@ -20,9 +20,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 # Ensure MPS fallback is enabled for any PyTorch ops not yet native on Metal
 os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
@@ -30,6 +31,7 @@ os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 import numpy as np
 import soundfile as sf
 import torch
+import tqdm.std as _tqdm_std
 
 
 def emit(event_type: str, **kwargs) -> None:
@@ -38,51 +40,131 @@ def emit(event_type: str, **kwargs) -> None:
     print(json.dumps(payload, ensure_ascii=False), flush=True)
 
 
+# ---------------------------------------------------------------------------
+# Global tqdm progress bridge (patches tqdm.std.tqdm class methods directly
+# so even modules that execute `from tqdm import tqdm` at import time report
+# live chunk-by-chunk progress, and even when stderr is a non-TTY pipe).
+# ---------------------------------------------------------------------------
+
+
+class _NullWriter:
+    def write(self, _s: str) -> int:
+        return 0
+
+    def flush(self) -> None:
+        pass
+
+    def isatty(self) -> bool:
+        return False
+
+
+_null_writer = _NullWriter()
+_progress_lock = threading.Lock()
+_active_progress_ctx: Optional[Dict[str, Any]] = None
+
+_orig_tqdm_init = _tqdm_std.tqdm.__init__
+_orig_tqdm_update = _tqdm_std.tqdm.update
+
+
+def _format_bytes(num_bytes: float) -> str:
+    if num_bytes >= 1024 * 1024 * 1024:
+        return f"{num_bytes / (1024 ** 3):.2f} GB"
+    if num_bytes >= 1024 * 1024:
+        return f"{num_bytes / (1024 ** 2):.1f} MB"
+    if num_bytes >= 1024:
+        return f"{num_bytes / 1024:.0f} KB"
+    return f"{int(num_bytes)} B"
+
+
+def _patched_tqdm_init(self, *args, **kwargs):
+    with _progress_lock:
+        ctx = _active_progress_ctx
+    if ctx is not None:
+        # Force enabled so tqdm.__iter__ always calls update(), and redirect output away from stderr
+        kwargs["disable"] = False
+        kwargs["file"] = _null_writer
+    _orig_tqdm_init(self, *args, **kwargs)
+    self._sf_last_emit = 0.0
+    self._sf_unit = kwargs.get("unit", "it")
+
+
+def _patched_tqdm_update(self, n=1):
+    res = _orig_tqdm_update(self, n)
+    with _progress_lock:
+        ctx = _active_progress_ctx
+    if ctx is None or not self.total or self.total <= 0:
+        return res
+
+    now = time.monotonic()
+    last = getattr(self, "_sf_last_emit", 0.0)
+    if now - last < 0.15 and self.n < self.total:
+        return res
+
+    self._sf_last_emit = now
+    frac = min(1.0, max(0.0, float(self.n) / float(self.total)))
+    pct = ctx["start_pct"] + (ctx["end_pct"] - ctx["start_pct"]) * frac
+    stage_pct = ctx["stage_start"] + (ctx["stage_end"] - ctx["stage_start"]) * frac
+
+    label = ctx["label"]
+    phase = ctx["phase"]
+    unit = getattr(self, "_sf_unit", "it")
+
+    if phase == "download":
+        if unit in ("B", "iB") or self.total > 500_000:
+            msg = f"Downloading {label}: {_format_bytes(self.n)} / {_format_bytes(self.total)} ({int(frac * 100)}%)"
+        else:
+            msg = f"Downloading {label}… {int(frac * 100)}%"
+    else:
+        msg = f"Inferring {label}: step {int(self.n)}/{int(self.total)} ({int(frac * 100)}%)"
+
+    emit(
+        "progress",
+        stage=ctx["stage"],
+        percent=round(pct, 4),
+        stagePercent=round(stage_pct, 4),
+        message=msg,
+    )
+    return res
+
+
+_tqdm_std.tqdm.__init__ = _patched_tqdm_init
+_tqdm_std.tqdm.update = _patched_tqdm_update
+
+
+@contextlib.contextmanager
+def progress_bridge(
+    stage_name: str,
+    label: str,
+    start_pct: float,
+    end_pct: float,
+    stage_start: float = 0.0,
+    stage_end: float = 1.0,
+    phase: str = "inference",
+):
+    """Route all tqdm updates within this block to live JSON progress events."""
+    global _active_progress_ctx
+    with _progress_lock:
+        prev = _active_progress_ctx
+        _active_progress_ctx = {
+            "stage": stage_name,
+            "label": label,
+            "start_pct": start_pct,
+            "end_pct": end_pct,
+            "stage_start": stage_start,
+            "stage_end": stage_end,
+            "phase": phase,
+        }
+    try:
+        yield
+    finally:
+        with _progress_lock:
+            _active_progress_ctx = prev
+
+
 def detect_device() -> str:
     if torch.backends.mps.is_available():
         return "mps"
     return "cpu"
-
-
-@contextlib.contextmanager
-def tqdm_progress_bridge(stage_name: str, label: str, start_pct: float, end_pct: float):
-    """
-    Hook tqdm so chunk-by-chunk inference progress from demucs / audio-separator
-    is streamed live as JSON progress events to the macOS UI.
-    """
-    import tqdm as tqdm_pkg
-    import tqdm.std as tqdm_std
-
-    orig_tqdm = tqdm_pkg.tqdm
-    orig_std_tqdm = tqdm_std.tqdm
-
-    class BridgeTqdm(orig_std_tqdm):
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, **kwargs)
-            self._last_emit = 0.0
-
-        def update(self, n=1):
-            res = super().update(n)
-            now = time.monotonic()
-            if self.total and self.total > 0 and (now - self._last_emit >= 0.4 or self.n >= self.total):
-                self._last_emit = now
-                frac = min(1.0, max(0.0, self.n / self.total))
-                pct = start_pct + (end_pct - start_pct) * frac
-                emit(
-                    "progress",
-                    stage=stage_name,
-                    percent=round(pct, 4),
-                    message=f"{label}: step {self.n}/{self.total}",
-                )
-            return res
-
-    tqdm_pkg.tqdm = BridgeTqdm
-    tqdm_std.tqdm = BridgeTqdm
-    try:
-        yield
-    finally:
-        tqdm_pkg.tqdm = orig_tqdm
-        tqdm_std.tqdm = orig_std_tqdm
 
 
 def resolve_ffmpeg() -> str:
@@ -152,40 +234,6 @@ def compute_waveform_peaks(audio: np.ndarray, num_bins: int = 240) -> List[float
     return [round(float(x), 4) for x in peaks]
 
 
-def soft_bleed_mask(
-    stem: np.ndarray,
-    inst_ref: np.ndarray,
-    vocals_ref: np.ndarray,
-    n_fft: int = 2048,
-    hop_length: int = 512,
-    strength: float = 0.85,
-) -> np.ndarray:
-    """
-    Use STFT ratio masking against the cleaner instrumental/vocal reference
-    to suppress residual vocal bleed in HTDemucs instrumental stems.
-    """
-    from scipy.signal import istft, stft
-
-    out = np.zeros_like(stem, dtype=np.float32)
-    eps = 1e-8
-    for ch in range(stem.shape[1]):
-        _, _, Z_stem = stft(stem[:, ch], nperseg=n_fft, noverlap=n_fft - hop_length)
-        _, _, Z_inst = stft(inst_ref[:, ch], nperseg=n_fft, noverlap=n_fft - hop_length)
-        _, _, Z_vox = stft(vocals_ref[:, ch], nperseg=n_fft, noverlap=n_fft - hop_length)
-
-        mag_inst = np.abs(Z_inst)
-        mag_vox = np.abs(Z_vox)
-        inst_ratio = (mag_inst ** 2) / (mag_inst ** 2 + (mag_vox ** 2) * strength + eps)
-        mask = np.clip(inst_ratio, 0.05, 1.0)
-        Z_clean = Z_stem * mask
-        _, rec = istft(Z_clean, nperseg=n_fft, noverlap=n_fft - hop_length)
-        if len(rec) >= stem.shape[0]:
-            out[:, ch] = rec[: stem.shape[0]]
-        else:
-            out[: len(rec), ch] = rec
-    return out
-
-
 def align_audio(a: np.ndarray, target_len: int) -> np.ndarray:
     if a.shape[0] > target_len:
         return a[:target_len, :]
@@ -202,29 +250,85 @@ def run_htdemucs_6s(
     end_pct: float,
 ) -> Dict[str, np.ndarray]:
     """Run Meta HTDemucs 6-stem (vocals, drums, bass, guitar, piano, other)."""
-    emit("progress", stage="htdemucs", percent=start_pct, message="Running HTDemucs 6-Stem on Apple Silicon…")
+    load_end = start_pct + (end_pct - start_pct) * 0.08
+    emit(
+        "progress",
+        stage="htdemucs",
+        percent=round(start_pct, 4),
+        stagePercent=0.02,
+        message="Loading Meta HTDemucs 6s weights…",
+    )
     import demucs.api
 
-    separator = demucs.api.Separator(
-        model="htdemucs_6s",
-        device=device,
-        shifts=1,
-        overlap=0.25,
-        progress=True,
+    with progress_bridge("htdemucs", "HTDemucs 6s", start_pct, load_end, 0.02, 0.10, phase="download"):
+        separator = demucs.api.Separator(
+            model="htdemucs_6s",
+            device=device,
+            shifts=1,
+            overlap=0.25,
+            progress=True,
+        )
+
+    emit(
+        "progress",
+        stage="htdemucs",
+        percent=round(load_end, 4),
+        stagePercent=0.10,
+        message="Running Meta HTDemucs 6s on Apple Silicon…",
     )
     wav_tensor = torch.from_numpy(orig_audio.T.copy())
-    with tqdm_progress_bridge("htdemucs", "HTDemucs 6s", start_pct, end_pct):
+    with progress_bridge("htdemucs", "HTDemucs 6s", load_end, end_pct, 0.10, 1.0, phase="inference"):
         _, separated = separator.separate_tensor(wav_tensor, sr=sr)
 
     stems: Dict[str, np.ndarray] = {}
     for name, tensor in separated.items():
         arr = tensor.detach().cpu().numpy().T.astype(np.float32)
         stems[name] = arr
-    emit("progress", stage="htdemucs", percent=end_pct, message="HTDemucs 6-Stem completed.")
+    emit(
+        "progress",
+        stage="htdemucs",
+        percent=round(end_pct, 4),
+        stagePercent=1.0,
+        message="Meta HTDemucs 6s completed.",
+    )
     return stems
 
 
-def run_audio_separator_model(
+def _create_audio_separator(
+    model_dir: Path,
+    out_dir: Path,
+    use_autocast: bool,
+    mdxc_batch_size: int = 2,
+):
+    from audio_separator.separator import Separator
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    model_dir.mkdir(parents=True, exist_ok=True)
+
+    return Separator(
+        log_level=20,  # INFO so audio-separator enables its internal tqdm loops
+        model_file_dir=str(model_dir),
+        output_dir=str(out_dir),
+        output_format="WAV",
+        normalization_threshold=0.95,
+        use_autocast=use_autocast,
+        mdxc_params={
+            "segment_size": 256,
+            "overlap": 2,
+            "batch_size": mdxc_batch_size,
+            "override_model_segment_size": False,
+        },
+        mdx_params={
+            "hop_length": 1024,
+            "segment_size": 256,
+            "overlap": 0.25,
+            "batch_size": 2,
+            "enable_denoise": False,
+        },
+    )
+
+
+def run_audio_separator_2stem(
     wav_path: Path,
     model_filename: str,
     model_dir: Path,
@@ -236,37 +340,28 @@ def run_audio_separator_model(
     use_autocast: bool = True,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Run a 2-stem model (Vocals + Instrumental) via audio-separator."""
-    from audio_separator.separator import Separator
-
-    emit("progress", stage=stage_name, percent=start_pct, message=f"Loading {label}…")
-    out_dir.mkdir(parents=True, exist_ok=True)
-    model_dir.mkdir(parents=True, exist_ok=True)
-
-    separator = Separator(
-        log_level=30,
-        model_file_dir=str(model_dir),
-        output_dir=str(out_dir),
-        output_format="WAV",
-        normalization_threshold=0.95,
-        use_autocast=use_autocast,
-        mdxc_params={
-            "segment_size": 256,
-            "overlap": 2,
-            "batch_size": 2,
-            "override_model_segment_size": False,
-        },
-        mdx_params={
-            "hop_length": 1024,
-            "segment_size": 256,
-            "overlap": 0.25,
-            "batch_size": 2,
-            "enable_denoise": False,
-        },
+    load_end = start_pct + (end_pct - start_pct) * 0.08
+    emit(
+        "progress",
+        stage=stage_name,
+        percent=round(start_pct, 4),
+        stagePercent=0.02,
+        message=f"Loading {label}…",
     )
-    separator.load_model(model_filename=model_filename)
-    emit("progress", stage=stage_name, percent=start_pct + 0.02, message=f"Running {label}…")
 
-    with tqdm_progress_bridge(stage_name, label, start_pct + 0.02, end_pct):
+    separator = _create_audio_separator(model_dir, out_dir, use_autocast=use_autocast, mdxc_batch_size=2)
+    with progress_bridge(stage_name, label, start_pct, load_end, 0.02, 0.10, phase="download"):
+        separator.load_model(model_filename=model_filename)
+
+    emit(
+        "progress",
+        stage=stage_name,
+        percent=round(load_end, 4),
+        stagePercent=0.10,
+        message=f"Running {label}…",
+    )
+
+    with progress_bridge(stage_name, label, load_end, end_pct, 0.10, 0.98, phase="inference"):
         output_files = separator.separate(str(wav_path))
 
     vocals_path: Optional[Path] = None
@@ -286,8 +381,131 @@ def run_audio_separator_model(
 
     vocals = load_audio_stereo(vocals_path)
     inst = load_audio_stereo(inst_path, target_len=vocals.shape[0])
-    emit("progress", stage=stage_name, percent=end_pct, message=f"{label} completed.")
+    emit(
+        "progress",
+        stage=stage_name,
+        percent=round(end_pct, 4),
+        stagePercent=1.0,
+        message=f"{label} completed.",
+    )
     return vocals, inst
+
+
+def run_audio_separator_6stem(
+    wav_path: Path,
+    model_filename: str,
+    model_dir: Path,
+    out_dir: Path,
+    stage_name: str,
+    start_pct: float,
+    end_pct: float,
+    label: str,
+    use_autocast: bool = True,
+) -> Dict[str, np.ndarray]:
+    """Run a 6-stem model (e.g. BS-Roformer-SW.ckpt) via audio-separator."""
+    load_end = start_pct + (end_pct - start_pct) * 0.08
+    emit(
+        "progress",
+        stage=stage_name,
+        percent=round(start_pct, 4),
+        stagePercent=0.02,
+        message=f"Loading {label}…",
+    )
+
+    separator = _create_audio_separator(model_dir, out_dir, use_autocast=use_autocast, mdxc_batch_size=1)
+    with progress_bridge(stage_name, label, start_pct, load_end, 0.02, 0.10, phase="download"):
+        separator.load_model(model_filename=model_filename)
+
+    emit(
+        "progress",
+        stage=stage_name,
+        percent=round(load_end, 4),
+        stagePercent=0.10,
+        message=f"Running {label}…",
+    )
+
+    with progress_bridge(stage_name, label, load_end, end_pct, 0.10, 0.98, phase="inference"):
+        output_files = separator.separate(str(wav_path))
+
+    expected = ["vocals", "drums", "bass", "guitar", "piano", "other"]
+    stems: Dict[str, np.ndarray] = {}
+
+    for f in output_files:
+        p = Path(f)
+        if not p.is_absolute():
+            p = out_dir / p
+        lower = p.name.lower()
+        matched: Optional[str] = None
+        for key in expected:
+            if f"({key})" in lower:
+                matched = key
+                break
+        if matched is None:
+            for key in expected:
+                if key in lower and key not in stems:
+                    matched = key
+                    break
+        if matched is not None:
+            stems[matched] = load_audio_stereo(p)
+
+    if not stems:
+        raise RuntimeError(f"{label} did not produce expected 6 stems: {output_files}")
+
+    emit(
+        "progress",
+        stage=stage_name,
+        percent=round(end_pct, 4),
+        stagePercent=1.0,
+        message=f"{label} completed.",
+    )
+    return stems
+
+
+def build_plan(mode: str) -> List[Dict[str, str]]:
+    """Return the ordered list of UI progress steps for the chosen mode."""
+    decode_step = {"id": "decode", "title": "Decode Audio", "subtitle": "Convert input to 44.1 kHz stereo WAV"}
+    export_step = {"id": "export", "title": "Export Stems", "subtitle": "Save 24-bit WAV files & waveform peaks"}
+
+    if mode == "bs_roformer_sw":
+        return [
+            decode_step,
+            {"id": "bs_roformer_sw", "title": "BS-RoFormer-SW", "subtitle": "6-Stem Transformer (Vocals, Drums, Bass, Guitar, Piano, Other)"},
+            export_step,
+        ]
+    if mode == "studio_6s":
+        return [
+            decode_step,
+            {"id": "bs_roformer_sw", "title": "BS-RoFormer-SW", "subtitle": "SOTA 6-Stem Separation (Guitar, Piano, Drums, Bass, Vocals, Other)"},
+            {"id": "bs_roformer", "title": "BS-RoFormer 1297", "subtitle": "SOTA Specialist Vocals (SDR 12.98 dB)"},
+            {"id": "htdemucs", "title": "Meta HTDemucs 6s", "subtitle": "Alternative 6-Stem Model for Live A/B Comparison"},
+            export_step,
+        ]
+    if mode == "htdemucs":
+        return [
+            decode_step,
+            {"id": "htdemucs", "title": "Meta HTDemucs 6s", "subtitle": "Fast 6-Stem Separation (Vocals, Drums, Bass, Guitar, Piano, Other)"},
+            export_step,
+        ]
+    if mode == "bs_roformer":
+        return [
+            decode_step,
+            {"id": "bs_roformer", "title": "BS-RoFormer 1297", "subtitle": "SOTA 2-Stem Vocals & Instrumental (SDR 12.98 dB)"},
+            export_step,
+        ]
+    if mode == "studio_2s":
+        return [
+            decode_step,
+            {"id": "bs_roformer", "title": "BS-RoFormer 1297", "subtitle": "SOTA Vocals & Instrumental (SDR 12.98 dB)"},
+            {"id": "mdx", "title": "UVR-MDX-NET Inst HQ 3", "subtitle": "Alternative ONNX Model for Live A/B Comparison"},
+            export_step,
+        ]
+    if mode == "mdx_net":
+        return [
+            decode_step,
+            {"id": "mdx", "title": "UVR-MDX-NET Inst HQ 3", "subtitle": "Fast 2-Stem ONNX Vocals & Instrumental"},
+            export_step,
+        ]
+    return [decode_step, export_step]
 
 
 def main() -> int:
@@ -296,8 +514,8 @@ def main() -> int:
     parser.add_argument("--output-dir", required=True, help="Directory for output stems")
     parser.add_argument(
         "--mode",
-        choices=["ensemble", "fast_ensemble", "htdemucs", "bs_roformer", "mdx_net", "vocals_pro"],
-        default="ensemble",
+        choices=["bs_roformer_sw", "studio_6s", "htdemucs", "bs_roformer", "studio_2s", "mdx_net"],
+        default="bs_roformer_sw",
         help="Separation mode / model selection",
     )
     parser.add_argument(
@@ -315,51 +533,69 @@ def main() -> int:
 
     device = detect_device()
     emit("info", device=device, mode=args.mode, input=str(input_path))
+    emit("plan", steps=build_plan(args.mode))
 
     with tempfile.TemporaryDirectory(prefix="stemforge_") as tmp:
         tmp_dir = Path(tmp)
         wav_44k = tmp_dir / "input_44k.wav"
 
-        emit("progress", stage="decode", percent=0.02, message="Decoding audio to 44.1 kHz stereo…")
+        emit("progress", stage="decode", percent=0.01, stagePercent=0.20, message="Decoding audio to 44.1 kHz stereo…")
         sr, _ = convert_to_wav_44k(input_path, wav_44k)
         orig_audio = load_audio_stereo(wav_44k)
         target_len = orig_audio.shape[0]
-
         sf.write(str(output_dir / "original.wav"), orig_audio, sr, subtype="PCM_24")
+        emit("progress", stage="decode", percent=0.04, stagePercent=1.0, message="Audio decoded.")
 
         final_stems: Dict[str, np.ndarray] = {}
         models_used: List[str] = []
+        candidate_variants: Dict[str, List[Tuple[str, str, np.ndarray]]] = {}
 
-        if args.mode == "htdemucs":
-            demucs_stems = run_htdemucs_6s(orig_audio, sr, device, 0.05, 0.94)
-            models_used = ["HTDemucs 6s (Meta)"]
+        if args.mode == "bs_roformer_sw":
+            sw_stems = run_audio_separator_6stem(
+                wav_44k,
+                "BS-Roformer-SW.ckpt",
+                model_cache,
+                tmp_dir / "bs_roformer_sw",
+                "bs_roformer_sw",
+                0.04,
+                0.94,
+                "BS-RoFormer-SW (6-Stem)",
+                use_autocast=True,
+            )
+            models_used = ["BS-RoFormer-SW (6-Stem)"]
+            for k, v in sw_stems.items():
+                final_stems[k] = align_audio(v, target_len)
+
+        elif args.mode == "htdemucs":
+            demucs_stems = run_htdemucs_6s(orig_audio, sr, device, 0.04, 0.94)
+            models_used = ["Meta HTDemucs 6s"]
             for k, v in demucs_stems.items():
                 final_stems[k] = align_audio(v, target_len)
 
         elif args.mode == "bs_roformer":
-            bs_vox, bs_inst = run_audio_separator_model(
+            bs_vox, bs_inst = run_audio_separator_2stem(
                 wav_44k,
                 "model_bs_roformer_ep_317_sdr_12.9755.ckpt",
                 model_cache,
                 tmp_dir / "bs_roformer",
                 "bs_roformer",
-                0.05,
+                0.04,
                 0.94,
-                "BS-RoFormer (SDR 12.97)",
+                "BS-RoFormer 1297 (SDR 12.98)",
                 use_autocast=True,
             )
-            models_used = ["BS-RoFormer (SDR 12.97)"]
+            models_used = ["BS-RoFormer 1297 (SDR 12.98)"]
             final_stems["vocals"] = align_audio(bs_vox, target_len)
             final_stems["instrumental"] = align_audio(bs_inst, target_len)
 
         elif args.mode == "mdx_net":
-            mdx_vox, mdx_inst = run_audio_separator_model(
+            mdx_vox, mdx_inst = run_audio_separator_2stem(
                 wav_44k,
                 "UVR-MDX-NET-Inst_HQ_3.onnx",
                 model_cache,
                 tmp_dir / "mdx",
                 "mdx",
-                0.05,
+                0.04,
                 0.94,
                 "UVR-MDX-NET Inst HQ 3",
                 use_autocast=False,
@@ -368,154 +604,118 @@ def main() -> int:
             final_stems["vocals"] = align_audio(mdx_vox, target_len)
             final_stems["instrumental"] = align_audio(mdx_inst, target_len)
 
-        elif args.mode == "vocals_pro":
-            bs_vox, bs_inst = run_audio_separator_model(
+        elif args.mode == "studio_2s":
+            bs_vox, bs_inst = run_audio_separator_2stem(
                 wav_44k,
                 "model_bs_roformer_ep_317_sdr_12.9755.ckpt",
                 model_cache,
                 tmp_dir / "bs_roformer",
                 "bs_roformer",
-                0.05,
-                0.70,
-                "BS-RoFormer (SDR 12.97)",
+                0.04,
+                0.68,
+                "BS-RoFormer 1297 (SDR 12.98)",
                 use_autocast=True,
             )
-            mdx_vox, mdx_inst = run_audio_separator_model(
+            mdx_vox, mdx_inst = run_audio_separator_2stem(
                 wav_44k,
                 "UVR-MDX-NET-Inst_HQ_3.onnx",
                 model_cache,
                 tmp_dir / "mdx",
                 "mdx",
-                0.70,
-                0.92,
+                0.68,
+                0.94,
                 "UVR-MDX-NET Inst HQ 3",
                 use_autocast=False,
             )
-            models_used = ["BS-RoFormer (SDR 12.97)", "UVR-MDX-NET-Inst_HQ_3"]
-            final_stems["vocals"] = 0.65 * align_audio(bs_vox, target_len) + 0.35 * align_audio(mdx_vox, target_len)
-            final_stems["instrumental"] = 0.60 * align_audio(bs_inst, target_len) + 0.40 * align_audio(mdx_inst, target_len)
-
-        elif args.mode == "fast_ensemble":
-            demucs_stems = run_htdemucs_6s(orig_audio, sr, device, 0.05, 0.50)
-            mdx_vox, mdx_inst = run_audio_separator_model(
-                wav_44k,
-                "UVR-MDX-NET-Inst_HQ_3.onnx",
-                model_cache,
-                tmp_dir / "mdx",
-                "mdx",
-                0.50,
-                0.88,
-                "UVR-MDX-NET Inst HQ 3",
-                use_autocast=False,
-            )
-            models_used = ["HTDemucs 6s (Meta)", "UVR-MDX-NET-Inst_HQ_3"]
-            emit("progress", stage="fusion", percent=0.90, message="Fusing ensemble & reducing vocal bleed…")
-            d_vox = align_audio(demucs_stems["vocals"], target_len)
-            m_vox = align_audio(mdx_vox, target_len)
-            m_inst = align_audio(mdx_inst, target_len)
-            ensemble_vocals = 0.70 * m_vox + 0.30 * d_vox
-            final_stems["vocals"] = ensemble_vocals
-            for inst_name in ["drums", "bass", "guitar", "piano", "other"]:
-                raw_stem = align_audio(demucs_stems[inst_name], target_len)
-                final_stems[inst_name] = soft_bleed_mask(raw_stem, m_inst, ensemble_vocals, strength=0.75)
-
-        else:  # "ensemble" — Best of all 3 models!
-            demucs_stems = run_htdemucs_6s(orig_audio, sr, device, 0.05, 0.25)
-            bs_vox, bs_inst = run_audio_separator_model(
-                wav_44k,
-                "model_bs_roformer_ep_317_sdr_12.9755.ckpt",
-                model_cache,
-                tmp_dir / "bs_roformer",
-                "bs_roformer",
-                0.25,
-                0.78,
-                "BS-RoFormer (SDR 12.97)",
-                use_autocast=True,
-            )
-            mdx_vox, mdx_inst = run_audio_separator_model(
-                wav_44k,
-                "UVR-MDX-NET-Inst_HQ_3.onnx",
-                model_cache,
-                tmp_dir / "mdx",
-                "mdx",
-                0.78,
-                0.91,
-                "UVR-MDX-NET Inst HQ 3",
-                use_autocast=False,
-            )
-            models_used = [
-                "BS-RoFormer (SDR 12.97)",
-                "UVR-MDX-NET-Inst_HQ_3",
-                "HTDemucs 6s (Meta)",
-            ]
-            emit("progress", stage="fusion", percent=0.92, message="Fusing Best-of-3 ensemble & reducing bleed…")
-
-            d_vox = align_audio(demucs_stems["vocals"], target_len)
+            models_used = ["BS-RoFormer 1297 (SDR 12.98)", "UVR-MDX-NET-Inst_HQ_3"]
             bs_v = align_audio(bs_vox, target_len)
             mdx_v = align_audio(mdx_vox, target_len)
             bs_i = align_audio(bs_inst, target_len)
             mdx_i = align_audio(mdx_inst, target_len)
 
-            ensemble_vocals = 0.55 * bs_v + 0.30 * mdx_v + 0.15 * d_vox
-            ensemble_inst = 0.60 * bs_i + 0.40 * mdx_i
-            final_stems["vocals"] = ensemble_vocals
-
-            for inst_name in ["drums", "bass", "guitar", "piano", "other"]:
-                raw_stem = align_audio(demucs_stems[inst_name], target_len)
-                final_stems[inst_name] = soft_bleed_mask(raw_stem, ensemble_inst, ensemble_vocals, strength=0.80)
-
-        emit("progress", stage="export", percent=0.96, message="Saving 24-bit WAV stems, model variants & waveforms…")
-
-        # Optional per-model raw candidate variants so the user can pick any model per stem seamlessly
-        candidate_variants: Dict[str, List[Tuple[str, str, np.ndarray]]] = {}
-        if args.mode == "ensemble":
+            # Pure unblended outputs — default to BS-RoFormer 1297 with live A/B switch to MDX-Net
+            final_stems["vocals"] = bs_v
+            final_stems["instrumental"] = bs_i
             candidate_variants["vocals"] = [
-                ("ensemble", "Best-of-3 Ensemble", final_stems["vocals"]),
-                ("bs_roformer", "BS-RoFormer (SDR 12.97)", bs_v),
+                ("bs_roformer", "BS-RoFormer 1297", bs_v),
                 ("mdx_net", "UVR-MDX-NET Inst HQ 3", mdx_v),
-                ("htdemucs", "HTDemucs 6s (Meta)", d_vox),
-            ]
-            for inst_name in ["drums", "bass", "guitar", "piano", "other"]:
-                candidate_variants[inst_name] = [
-                    ("ensemble", "HTDemucs 6s + Bleed Clean", final_stems[inst_name]),
-                    ("htdemucs", "HTDemucs 6s (Raw)", align_audio(demucs_stems[inst_name], target_len)),
-                ]
-        elif args.mode == "fast_ensemble":
-            candidate_variants["vocals"] = [
-                ("ensemble", "Fast Ensemble (MDX + Demucs)", final_stems["vocals"]),
-                ("mdx_net", "UVR-MDX-NET Inst HQ 3", m_vox),
-                ("htdemucs", "HTDemucs 6s (Meta)", d_vox),
-            ]
-            for inst_name in ["drums", "bass", "guitar", "piano", "other"]:
-                candidate_variants[inst_name] = [
-                    ("ensemble", "HTDemucs 6s + Bleed Clean", final_stems[inst_name]),
-                    ("htdemucs", "HTDemucs 6s (Raw)", align_audio(demucs_stems[inst_name], target_len)),
-                ]
-        elif args.mode == "vocals_pro":
-            bs_v_al = align_audio(bs_vox, target_len)
-            mdx_v_al = align_audio(mdx_vox, target_len)
-            bs_i_al = align_audio(bs_inst, target_len)
-            mdx_i_al = align_audio(mdx_inst, target_len)
-            candidate_variants["vocals"] = [
-                ("ensemble", "Vocals Pro Ensemble", final_stems["vocals"]),
-                ("bs_roformer", "BS-RoFormer (SDR 12.97)", bs_v_al),
-                ("mdx_net", "UVR-MDX-NET Inst HQ 3", mdx_v_al),
             ]
             candidate_variants["instrumental"] = [
-                ("ensemble", "Instrumental Pro Ensemble", final_stems["instrumental"]),
-                ("bs_roformer", "BS-RoFormer (SDR 12.97)", bs_i_al),
-                ("mdx_net", "UVR-MDX-NET Inst HQ 3", mdx_i_al),
+                ("bs_roformer", "BS-RoFormer 1297", bs_i),
+                ("mdx_net", "UVR-MDX-NET Inst HQ 3", mdx_i),
             ]
+
+        elif args.mode == "studio_6s":
+            sw_stems = run_audio_separator_6stem(
+                wav_44k,
+                "BS-Roformer-SW.ckpt",
+                model_cache,
+                tmp_dir / "bs_roformer_sw",
+                "bs_roformer_sw",
+                0.04,
+                0.50,
+                "BS-RoFormer-SW (6-Stem)",
+                use_autocast=True,
+            )
+            bs_vox, _ = run_audio_separator_2stem(
+                wav_44k,
+                "model_bs_roformer_ep_317_sdr_12.9755.ckpt",
+                model_cache,
+                tmp_dir / "bs_roformer",
+                "bs_roformer",
+                0.50,
+                0.78,
+                "BS-RoFormer 1297 (SDR 12.98)",
+                use_autocast=True,
+            )
+            demucs_stems = run_htdemucs_6s(orig_audio, sr, device, 0.78, 0.94)
+            models_used = [
+                "BS-RoFormer-SW (6-Stem)",
+                "BS-RoFormer 1297 (SDR 12.98)",
+                "Meta HTDemucs 6s",
+            ]
+
+            # Pure unblended outputs — default to BS-RoFormer 1297 for Vocals and BS-RoFormer-SW for instruments,
+            # with live per-stem A/B switching across all pure models
+            bs_v = align_audio(bs_vox, target_len)
+            sw_v = align_audio(sw_stems["vocals"], target_len)
+            dm_v = align_audio(demucs_stems["vocals"], target_len)
+            final_stems["vocals"] = bs_v
+            candidate_variants["vocals"] = [
+                ("bs_roformer", "BS-RoFormer 1297", bs_v),
+                ("bs_roformer_sw", "BS-RoFormer-SW", sw_v),
+                ("htdemucs", "Meta HTDemucs 6s", dm_v),
+            ]
+
+            for inst_name in ["drums", "bass", "guitar", "piano", "other"]:
+                if inst_name not in sw_stems:
+                    continue
+                sw_arr = align_audio(sw_stems[inst_name], target_len)
+                final_stems[inst_name] = sw_arr
+                variants = [("bs_roformer_sw", "BS-RoFormer-SW", sw_arr)]
+                if inst_name in demucs_stems:
+                    dm_arr = align_audio(demucs_stems[inst_name], target_len)
+                    variants.append(("htdemucs", "Meta HTDemucs 6s", dm_arr))
+                candidate_variants[inst_name] = variants
 
         sources_dir = output_dir / "sources"
         if candidate_variants:
             sources_dir.mkdir(parents=True, exist_ok=True)
 
         stem_metadata = []
-        stem_order = ["vocals", "drums", "bass", "guitar", "piano", "other", "instrumental"]
-        for name in stem_order:
-            if name not in final_stems:
-                continue
+        stem_order = [n for n in ["vocals", "drums", "bass", "guitar", "piano", "other", "instrumental"] if n in final_stems]
+        total_stems = max(1, len(stem_order))
+
+        for s_idx, name in enumerate(stem_order):
+            frac = (s_idx + 1) / total_stems
+            emit(
+                "progress",
+                stage="export",
+                percent=round(0.94 + 0.055 * frac, 4),
+                stagePercent=round(frac, 4),
+                message=f"Saving {name.capitalize()} stem & waveform ({s_idx + 1}/{total_stems})…",
+            )
+
             arr = np.clip(final_stems[name], -1.0, 1.0).astype(np.float32)
             out_wav = output_dir / f"{name}.wav"
             sf.write(str(out_wav), arr, sr, subtype="PCM_24")
@@ -574,6 +774,7 @@ def main() -> int:
         }
         (output_dir / "metadata.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
+        emit("progress", stage="export", percent=1.0, stagePercent=1.0, message="All stems exported.")
         emit("complete", percent=1.0, outputDir=str(output_dir), metadata=meta)
     return 0
 

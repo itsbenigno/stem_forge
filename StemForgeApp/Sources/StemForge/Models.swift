@@ -2,51 +2,101 @@ import Foundation
 import SwiftUI
 
 enum SeparationMode: String, CaseIterable, Identifiable {
-    case ensemble = "ensemble"
-    case fastEnsemble = "fast_ensemble"
+    // 6-Stem modes (Vocals, Drums, Bass, Guitar, Piano, Other)
     case htdemucs = "htdemucs"
-    case bsRoformer = "bs_roformer"
+    case bsRoformerSW = "bs_roformer_sw"
+    case studio6s = "studio_6s"
+    // 2-Stem modes (Vocals + Instrumental)
     case mdxNet = "mdx_net"
-    case vocalsPro = "vocals_pro"
+    case bsRoformer = "bs_roformer"
+    case studio2s = "studio_2s"
 
     var id: String { rawValue }
 
+    static var sixStemModes: [SeparationMode] {
+        [.htdemucs, .bsRoformerSW, .studio6s]
+    }
+
+    static var twoStemModes: [SeparationMode] {
+        [.mdxNet, .bsRoformer, .studio2s]
+    }
+
     var title: String {
         switch self {
-        case .ensemble: return "Best-of-3 Ensemble (6 Stems)"
-        case .fastEnsemble: return "Fast Ensemble (HTDemucs + MDX)"
-        case .htdemucs: return "HTDemucs 6-Stem Only"
-        case .bsRoformer: return "BS-RoFormer Only (2 Stems)"
-        case .mdxNet: return "MDX-Net Inst HQ 3 Only"
-        case .vocalsPro: return "Vocals + Inst Pro (2 Stems)"
+        case .htdemucs: return "6 Stems — Fast"
+        case .bsRoformerSW: return "6 Stems — Best Quality"
+        case .studio6s: return "6 Stems — Studio (A/B Compare)"
+        case .mdxNet: return "2 Stems — Fast"
+        case .bsRoformer: return "2 Stems — Best Quality"
+        case .studio2s: return "2 Stems — Studio (A/B Compare)"
         }
     }
 
     var shortTitle: String {
         switch self {
-        case .ensemble: return "Best-of-3 Ensemble"
-        case .fastEnsemble: return "Fast Ensemble"
-        case .htdemucs: return "HTDemucs 6s"
-        case .bsRoformer: return "BS-RoFormer"
-        case .mdxNet: return "MDX-Net HQ"
-        case .vocalsPro: return "Vocals Pro"
+        case .htdemucs: return "6 Stems · Fast"
+        case .bsRoformerSW: return "6 Stems · Best"
+        case .studio6s: return "6 Stems · Studio"
+        case .mdxNet: return "2 Stems · Fast"
+        case .bsRoformer: return "2 Stems · Best"
+        case .studio2s: return "2 Stems · Studio"
+        }
+    }
+
+    var modelName: String {
+        switch self {
+        case .htdemucs: return "Meta HTDemucs 6s"
+        case .bsRoformerSW: return "BS-RoFormer-SW"
+        case .studio6s: return "BS-RoFormer-SW · BS-RoFormer 1297 · HTDemucs 6s"
+        case .mdxNet: return "UVR-MDX-NET Inst HQ 3"
+        case .bsRoformer: return "BS-RoFormer 1297 (SDR 12.98 dB)"
+        case .studio2s: return "BS-RoFormer 1297 · UVR-MDX-NET Inst HQ 3"
         }
     }
 
     static func displayName(for rawMode: String) -> String {
-        SeparationMode(rawValue: rawMode)?.shortTitle ?? rawMode
+        if let mode = SeparationMode(rawValue: rawMode) {
+            return mode.shortTitle
+        }
+        switch rawMode {
+        case "ensemble": return "6 Stems · Ensemble"
+        case "fast_ensemble": return "6 Stems · Fast Ensemble"
+        case "vocals_pro": return "2 Stems · Vocals Ensemble"
+        default: return rawMode
+        }
     }
 
     var subtitle: String {
         switch self {
-        case .ensemble: return "BS-RoFormer + MDX-Net + HTDemucs 6s • Highest quality, slowest"
-        case .fastEnsemble: return "HTDemucs 6s + MDX-Net bleed cleanup • Fast & clean 6 stems"
-        case .htdemucs: return "Meta HTDemucs 6s • Vocals, Drums, Bass, Guitar, Piano, Other"
-        case .bsRoformer: return "BS-RoFormer SDR 12.97 • SOTA Vocals & Instrumental"
-        case .mdxNet: return "UVR-MDX-NET-Inst_HQ_3 • Fast Vocals & Instrumental"
-        case .vocalsPro: return "BS-RoFormer + MDX-Net Ensemble • Best 2-stem separation"
+        case .htdemucs:
+            return "Vocals, Drums, Bass, Guitar, Piano, Other — faster processing for quick previews."
+        case .bsRoformerSW:
+            return "Vocals, Drums, Bass, Guitar, Piano, Other — highest single-model accuracy, especially on Guitar & Piano."
+        case .studio6s:
+            return "Runs multiple pure SOTA models side-by-side (no artificial blending) so you can A/B switch the best model per stem live."
+        case .mdxNet:
+            return "Vocals & Instrumental — fastest split for quick Karaoke or previews."
+        case .bsRoformer:
+            return "Vocals & Instrumental — studio-grade isolation for A Cappella and Karaoke."
+        case .studio2s:
+            return "Runs two pure models side-by-side (no artificial blending) so you can A/B switch Vocals & Instrumental live."
         }
     }
+}
+
+struct SeparationStepProgress: Identifiable, Equatable {
+    enum Status: Equatable {
+        case pending
+        case active
+        case completed
+    }
+
+    let id: String
+    let title: String
+    let subtitle: String
+    var progress: Double = 0.0
+    var detail: String = "Waiting…"
+    var status: Status = .pending
 }
 
 enum ExportFormat: String, CaseIterable, Identifiable {
@@ -120,6 +170,11 @@ struct StemVariant: Identifiable, Hashable {
     let label: String
     let fileURL: URL
     let peaks: [Float]
+}
+
+@MainActor
+final class PlaybackClock: ObservableObject {
+    @Published var currentTime: Double = 0.0
 }
 
 @MainActor

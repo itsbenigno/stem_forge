@@ -4,13 +4,15 @@ import UniformTypeIdentifiers
 
 @MainActor
 final class ContentUIState: ObservableObject {
-    @Published var selectedMode: SeparationMode = .ensemble
+    @Published var selectedMode: SeparationMode = .bsRoformerSW
     @Published var selectedSession: SeparationSession?
     @Published var selectedExportFormat: ExportFormat = .flac
     @Published var isDropTargeted: Bool = false
     @Published var alertMessage: String?
     @Published var lastInputURL: URL?
     @Published var showUserGuide: Bool = false
+    @Published var isPresetsExpanded: Bool = true
+    @Published var isSessionsExpanded: Bool = true
 
     private var spacebarMonitor: Any?
 
@@ -172,8 +174,15 @@ struct ContentView: View {
             Section("Separation Engine") {
                 VStack(alignment: .leading, spacing: 6) {
                     Picker("Model", selection: $uiState.selectedMode) {
-                        ForEach(SeparationMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
+                        Section("6 Stems (Full Band)") {
+                            ForEach(SeparationMode.sixStemModes) { mode in
+                                Text(mode.title).tag(mode)
+                            }
+                        }
+                        Section("2 Stems (Vocals & Instrumental)") {
+                            ForEach(SeparationMode.twoStemModes) { mode in
+                                Text(mode.title).tag(mode)
+                            }
                         }
                     }
                     .pickerStyle(.menu)
@@ -185,6 +194,12 @@ struct ContentView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Text("Engine: \(uiState.selectedMode.modelName)")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
 
                     HStack(spacing: 6) {
@@ -200,55 +215,72 @@ struct ContentView: View {
                 }
                 .padding(.vertical, 2)
             }
+            .collapsible(false)
 
             if !mixer.stems.isEmpty {
-                Section("Quick Mix Presets") {
-                    ForEach(MixPreset.presets) { preset in
-                        PresetSidebarRow(preset: preset) {
-                            mixer.applyPreset(preset)
+                Section {
+                    if uiState.isPresetsExpanded {
+                        ForEach(MixPreset.presets) { preset in
+                            PresetSidebarRow(preset: preset) {
+                                mixer.applyPreset(preset)
+                            }
                         }
                     }
+                } header: {
+                    SidebarDisclosureHeader(
+                        title: "Quick Mix Presets",
+                        isExpanded: $uiState.isPresetsExpanded
+                    )
                 }
+                .collapsible(false)
             }
 
-            Section("Separated Songs") {
-                if runner.sessions.isEmpty {
-                    Text("No tracks separated yet")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(runner.sessions) { session in
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(session.title)
-                                .font(.system(size: 13, weight: .medium))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                            HStack(spacing: 4) {
-                                Text("\(session.metadata.stems.count) stems")
-                                Text("·")
-                                Text(SeparationMode.displayName(for: session.metadata.mode))
-                                    .lineLimit(1)
-                                Spacer(minLength: 4)
-                                Text(session.formattedDuration)
-                                    .monospacedDigit()
-                            }
-                            .font(.caption2)
+            Section {
+                if uiState.isSessionsExpanded {
+                    if runner.sessions.isEmpty {
+                        Text("No tracks separated yet")
+                            .font(.caption)
                             .foregroundStyle(.secondary)
-                        }
-                        .tag(session)
-                        .padding(.vertical, 2)
-                        .contextMenu {
-                            Button("Reveal in Finder") {
-                                NSWorkspace.shared.activateFileViewerSelecting([session.id])
+                    } else {
+                        ForEach(runner.sessions) { session in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(session.title)
+                                    .font(.system(size: 13, weight: .medium))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                HStack(spacing: 4) {
+                                    Text("\(session.metadata.stems.count) stems")
+                                    Text("·")
+                                    Text(SeparationMode.displayName(for: session.metadata.mode))
+                                        .lineLimit(1)
+                                    Spacer(minLength: 4)
+                                    Text(session.formattedDuration)
+                                        .monospacedDigit()
+                                }
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
                             }
-                            Divider()
-                            Button("Delete Session", role: .destructive) {
-                                deleteSession(session)
+                            .tag(session)
+                            .padding(.vertical, 2)
+                            .contextMenu {
+                                Button("Reveal in Finder") {
+                                    NSWorkspace.shared.activateFileViewerSelecting([session.id])
+                                }
+                                Divider()
+                                Button("Delete Session", role: .destructive) {
+                                    deleteSession(session)
+                                }
                             }
                         }
                     }
                 }
+            } header: {
+                SidebarDisclosureHeader(
+                    title: "Separated Songs",
+                    isExpanded: $uiState.isSessionsExpanded
+                )
             }
+            .collapsible(false)
         }
         .listStyle(.sidebar)
         .onChange(of: uiState.selectedSession) { _, newSession in
@@ -475,9 +507,9 @@ struct ContentView: View {
             )
 
             HStack(spacing: 10) {
-                ModelBadge(title: "BS-RoFormer", subtitle: "SOTA Vocals (SDR 12.97)", color: .pink)
-                ModelBadge(title: "MDX-Net HQ", subtitle: "Instrumental Ensemble", color: .purple)
-                ModelBadge(title: "HTDemucs 6s", subtitle: "6 Stems + Piano & Guitar", color: .blue)
+                ModelBadge(title: "BS-RoFormer-SW", subtitle: "SOTA 6 Stems (Piano & Guitar)", color: .blue)
+                ModelBadge(title: "BS-RoFormer 1297", subtitle: "SOTA Vocals (SDR 12.98 dB)", color: .pink)
+                ModelBadge(title: "HTDemucs / MDX-Net", subtitle: "Fast 6-Stem & 2-Stem Splits", color: .purple)
             }
             .frame(maxWidth: 520)
         }
@@ -487,34 +519,56 @@ struct ContentView: View {
 
     private var progressView: some View {
         VStack(spacing: 20) {
-            VStack(spacing: 14) {
-                ProgressView(value: runner.progress)
-                    .progressViewStyle(.linear)
-                    .frame(maxWidth: 380)
+            VStack(spacing: 16) {
+                VStack(spacing: 6) {
+                    HStack {
+                        Text(uiState.selectedMode.title)
+                            .font(.headline)
+                        Spacer()
+                        Text("\(Int(runner.progress * 100))%")
+                            .font(.headline.monospacedDigit())
+                            .foregroundStyle(Color.accentColor)
+                    }
 
-                VStack(spacing: 5) {
-                    Text(runner.statusMessage)
-                        .font(.headline)
-                        .multilineTextAlignment(.center)
-                    Text("\(Int(runner.progress * 100))% · \(runner.deviceName)")
-                        .font(.subheadline)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                    ProgressView(value: runner.progress)
+                        .progressViewStyle(.linear)
+
+                    HStack {
+                        Text(runner.statusMessage)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer()
+                        Text(runner.deviceName)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                if !runner.steps.isEmpty {
+                    Divider()
+
+                    VStack(spacing: 10) {
+                        ForEach(runner.steps) { step in
+                            ModelStepProgressRow(step: step)
+                        }
+                    }
                 }
 
                 Text("Model weights are downloaded once on first run and cached locally for future sessions.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                    .frame(maxWidth: 380)
 
                 Button("Cancel", role: .cancel) {
                     runner.cancel()
                 }
                 .buttonStyle(.bordered)
-                .padding(.top, 4)
+                .padding(.top, 2)
             }
-            .padding(28)
+            .padding(24)
+            .frame(width: 520)
             .background(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(Color(nsColor: .controlBackgroundColor).opacity(0.6))
@@ -583,7 +637,7 @@ struct ContentView: View {
                     ForEach(mixer.stems) { stem in
                         StemRowView(
                             stem: stem,
-                            currentTime: mixer.currentTime,
+                            clock: mixer.clock,
                             duration: mixer.duration,
                             anySoloActive: mixer.anySoloActive,
                             onSeek: { sec in
@@ -709,6 +763,32 @@ private final class HoverState: ObservableObject {
     @Published var isHovering = false
 }
 
+private struct SidebarDisclosureHeader: View {
+    let title: String
+    @Binding var isExpanded: Bool
+
+    var body: some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                isExpanded.toggle()
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.primary.opacity(0.70))
+                    .frame(width: 12, alignment: .center)
+                Text(title)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 private struct PresetSidebarRow: View {
     let preset: MixPreset
     let action: () -> Void
@@ -734,6 +814,65 @@ private struct PresetSidebarRow: View {
             hover.isHovering = hovering
         }
         .help("Apply quick preset: \(preset.name)")
+    }
+}
+
+private struct ModelStepProgressRow: View {
+    let step: SeparationStepProgress
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
+                Group {
+                    switch step.status {
+                    case .pending:
+                        Image(systemName: "circle")
+                            .foregroundStyle(.tertiary)
+                    case .active:
+                        ProgressView()
+                            .controlSize(.mini)
+                    case .completed:
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                    }
+                }
+                .frame(width: 14, height: 14)
+
+                Text(step.title)
+                    .font(.system(size: 12.5, weight: step.status == .active ? .semibold : .medium))
+                    .foregroundStyle(step.status == .pending ? .secondary : .primary)
+
+                Spacer()
+
+                Text(step.status == .pending ? "Queued" : "\(Int(step.progress * 100))%")
+                    .font(.system(size: 11, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(step.status == .completed ? .green : .secondary)
+            }
+
+            ProgressView(value: step.progress)
+                .progressViewStyle(.linear)
+                .tint(step.status == .completed ? .green : .accentColor)
+
+            Text(step.status == .pending ? step.subtitle : step.detail)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(step.status == .active ? Color.accentColor.opacity(0.06) : Color.primary.opacity(0.03))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(
+                    step.status == .active ? Color.accentColor.opacity(0.25) : Color.primary.opacity(0.05),
+                    lineWidth: 0.75
+                )
+        )
     }
 }
 

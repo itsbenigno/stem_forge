@@ -36,13 +36,13 @@ struct UserGuideView: View {
                     GuideSection(
                         icon: "cpu.fill",
                         color: .purple,
-                        title: "2. Choose an AI Separation Model",
+                        title: "2. Choose a Separation Mode",
                         bodyText: """
-                        Select a mode from the sidebar under Separation Engine before loading a track (or click Re-run in the toolbar to re-process the current song with another model):
-                        • Best-of-3 Ensemble (6 Stems): Combines BS-RoFormer, MDX-Net HQ, and HTDemucs 6s with spectral bleed reduction. Highest quality.
-                        • Fast Ensemble (HTDemucs + MDX): Fast 6-stem separation with MDX-Net vocal bleed cleanup.
-                        • HTDemucs 6-Stem Only: Meta's 6-stem model (Vocals, Drums, Bass, Guitar, Piano, Other).
-                        • BS-RoFormer Only / MDX-Net Only / Vocals + Inst Pro: 2-stem Vocals & Instrumental modes.
+                        Select a mode from the sidebar under Separation Engine before loading a track (or click Re-run in the toolbar to re-process the current song with another mode):
+                        • 6 Stems — Fast (Meta HTDemucs 6s): Quickest 6-stem preview on Apple Silicon.
+                        • 6 Stems — Best Quality (BS-RoFormer-SW): State-of-the-art single 6-stem Transformer (cleanest Guitar & Piano).
+                        • 6 Stems — Studio (A/B Compare): Runs BS-RoFormer-SW, BS-RoFormer 1297, and HTDemucs 6s as pure unblended outputs so you can pick the best model per stem live.
+                        • 2 Stems — Fast / Best Quality / Studio (A/B Compare): Vocals & Instrumental powered by UVR-MDX-NET Inst HQ 3 and BS-RoFormer 1297 (SDR 12.98 dB).
                         """
                     )
 

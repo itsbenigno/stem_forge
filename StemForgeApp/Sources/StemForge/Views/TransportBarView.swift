@@ -11,58 +11,17 @@ struct TransportBarView: View {
     @Binding var selectedExportFormat: ExportFormat
     let onExportMix: () -> Void
 
-    @StateObject private var scrub = ScrubState()
-
-    private var displayedTime: Double {
-        scrub.isScrubbing ? scrub.scrubTime : mixer.currentTime
-    }
-
-    private func formatTime(_ seconds: Double) -> String {
-        guard seconds.isFinite && seconds >= 0 else { return "00:00" }
-        let total = Int(seconds)
-        return String(format: "%02d:%02d", total / 60, total % 60)
-    }
-
     var body: some View {
         VStack(spacing: 8) {
-            // Scrubbable Timeline (seeks smoothly on release without audio stutter)
-            HStack(spacing: 10) {
-                Text(formatTime(displayedTime))
-                    .font(.system(size: 11, design: .monospaced))
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .frame(width: 42, alignment: .trailing)
-
-                Slider(
-                    value: Binding(
-                        get: { displayedTime },
-                        set: { newValue in
-                            scrub.scrubTime = newValue
-                            if !scrub.isScrubbing {
-                                mixer.seek(to: newValue)
-                            }
-                        }
-                    ),
-                    in: 0...max(0.1, mixer.duration),
-                    onEditingChanged: { editing in
-                        if editing {
-                            scrub.scrubTime = mixer.currentTime
-                            scrub.isScrubbing = true
-                        } else {
-                            scrub.isScrubbing = false
-                            mixer.seek(to: scrub.scrubTime)
-                        }
-                    }
-                )
-                .controlSize(.small)
-                .help("Scrub master playback timeline")
-
-                Text(formatTime(mixer.duration))
-                    .font(.system(size: 11, design: .monospaced))
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .frame(width: 42, alignment: .leading)
-            }
+            // Isolated 30 Hz timeline scrubber so playback ticks don't re-render
+            // transport buttons or cancel their macOS tooltips.
+            TimelineScrubberView(
+                clock: mixer.clock,
+                duration: mixer.duration,
+                onSeek: { sec in
+                    mixer.seek(to: sec)
+                }
+            )
 
             // Transport Controls + Active Summary + Export
             HStack(spacing: 12) {
@@ -154,6 +113,64 @@ struct TransportBarView: View {
         .background(.bar)
         .overlay(alignment: .top) {
             Divider()
+        }
+    }
+}
+
+private struct TimelineScrubberView: View {
+    @ObservedObject var clock: PlaybackClock
+    let duration: Double
+    let onSeek: (Double) -> Void
+
+    @StateObject private var scrub = ScrubState()
+
+    private var displayedTime: Double {
+        scrub.isScrubbing ? scrub.scrubTime : clock.currentTime
+    }
+
+    private func formatTime(_ seconds: Double) -> String {
+        guard seconds.isFinite && seconds >= 0 else { return "00:00" }
+        let total = Int(seconds)
+        return String(format: "%02d:%02d", total / 60, total % 60)
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(formatTime(displayedTime))
+                .font(.system(size: 11, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .frame(width: 42, alignment: .trailing)
+
+            Slider(
+                value: Binding(
+                    get: { displayedTime },
+                    set: { newValue in
+                        scrub.scrubTime = newValue
+                        if !scrub.isScrubbing {
+                            onSeek(newValue)
+                        }
+                    }
+                ),
+                in: 0...max(0.1, duration),
+                onEditingChanged: { editing in
+                    if editing {
+                        scrub.scrubTime = clock.currentTime
+                        scrub.isScrubbing = true
+                    } else {
+                        scrub.isScrubbing = false
+                        onSeek(scrub.scrubTime)
+                    }
+                }
+            )
+            .controlSize(.small)
+            .help("Scrub master playback timeline")
+
+            Text(formatTime(duration))
+                .font(.system(size: 11, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .frame(width: 42, alignment: .leading)
         }
     }
 }

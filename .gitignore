@@ -5,6 +5,10 @@
 *.dmg
 
 # Swift Package Manager & App Bundle
+.build/
+.swiftpm/
+StemForgeApp/.build/
+StemForge.app/
 IsolatedStemsApp/.build/
 IsolatedStems.app/
 

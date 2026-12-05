@@ -7,13 +7,17 @@ final class AudioMixerEngine: ObservableObject {
     @Published var stems: [StemTrack] = []
     @Published var isPlaying: Bool = false
     @Published var isLooping: Bool = false
-    @Published var currentTime: Double = 0.0
     @Published var duration: Double = 0.0
     @Published var isExporting: Bool = false
     @Published var exportError: String?
     @Published var anySoloActive: Bool = false
     @Published var activeStemsSummary: String = "No active stems"
     @Published private(set) var loadedSessionID: URL?
+
+    /// Isolated 30 Hz playback clock so time updates only redraw the waveform
+    /// playhead and timeline scrubber — preventing SwiftUI re-renders that
+    /// cause macOS `.help(...)` tooltips to flicker or dismiss during playback.
+    let clock = PlaybackClock()
 
     private var engine = AVAudioEngine()
     private var playerNodes: [String: AVAudioPlayerNode] = [:]
@@ -84,7 +88,7 @@ final class AudioMixerEngine: ObservableObject {
 
         self.stems = loadedStems
         self.duration = Double(totalFrames) / sampleRate
-        self.currentTime = 0.0
+        self.clock.currentTime = 0.0
         self.seekFrame = 0
 
         observeStems()
@@ -158,9 +162,10 @@ final class AudioMixerEngine: ObservableObject {
                 let label: String
                 switch v.id {
                 case "ensemble": label = "Ensemble (Default)"
-                case "bs_roformer": label = "BS-RoFormer (SDR 12.97)"
+                case "bs_roformer_sw": label = "BS-RoFormer-SW (6-Stem)"
+                case "bs_roformer": label = "BS-RoFormer 1297 (SDR 12.98)"
                 case "mdx_net": label = "UVR-MDX-NET Inst HQ 3"
-                case "htdemucs": label = "HTDemucs 6s (Meta)"
+                case "htdemucs": label = "Meta HTDemucs 6s"
                 default: label = v.label
                 }
                 result.append((id: v.id, label: label))
@@ -236,7 +241,7 @@ final class AudioMixerEngine: ObservableObject {
         guard !stems.isEmpty, totalFrames > 0 else { return }
         if seekFrame >= totalFrames - 100 {
             seekFrame = 0
-            currentTime = 0.0
+            clock.currentTime = 0.0
         }
 
         do {
@@ -283,7 +288,7 @@ final class AudioMixerEngine: ObservableObject {
     func pause() {
         guard isPlaying else { return }
         seekFrame = currentFramePosition()
-        currentTime = Double(seekFrame) / sampleRate
+        clock.currentTime = Double(seekFrame) / sampleRate
         for player in playerNodes.values {
             player.stop()
         }
@@ -297,7 +302,7 @@ final class AudioMixerEngine: ObservableObject {
     func stop() {
         pause()
         seekFrame = 0
-        currentTime = 0.0
+        clock.currentTime = 0.0
     }
 
     func seek(to seconds: Double) {
@@ -311,7 +316,7 @@ final class AudioMixerEngine: ObservableObject {
             stopTimer()
         }
         seekFrame = AVAudioFramePosition(clamped * sampleRate)
-        currentTime = clamped
+        clock.currentTime = clamped
         if wasPlaying {
             play()
         }
@@ -339,7 +344,7 @@ final class AudioMixerEngine: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self, self.isPlaying else { return }
                 let frame = self.currentFramePosition()
-                self.currentTime = Double(frame) / self.sampleRate
+                self.clock.currentTime = Double(frame) / self.sampleRate
                 if frame >= self.totalFrames - 512 {
                     if self.isLooping {
                         self.seek(to: 0.0)
@@ -370,7 +375,7 @@ final class AudioMixerEngine: ObservableObject {
         stems.removeAll()
         totalFrames = 0
         seekFrame = 0
-        currentTime = 0.0
+        clock.currentTime = 0.0
         duration = 0.0
     }
 

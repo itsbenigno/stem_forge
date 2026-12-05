@@ -56,6 +56,7 @@ final class SeparationRunner: ObservableObject {
     @Published var progress: Double = 0.0
     @Published var stage: String = ""
     @Published var statusMessage: String = ""
+    @Published var steps: [SeparationStepProgress] = []
     @Published var deviceName: String = "Apple Silicon (MPS)"
     @Published var errorMessage: String?
     @Published var sessions: [SeparationSession] = []
@@ -501,6 +502,7 @@ final class SeparationRunner: ObservableObject {
         progress = 0.01
         stage = "init"
         statusMessage = "Initializing models on Apple Silicon…"
+        steps = []
         errorMessage = nil
 
         let baseName = inputURL.deletingPathExtension().lastPathComponent
@@ -606,6 +608,15 @@ final class SeparationRunner: ObservableObject {
             if let dev = json["device"] as? String {
                 deviceName = dev == "mps" ? "Apple Silicon GPU (MPS)" : "CPU"
             }
+        case "plan":
+            if let rawSteps = json["steps"] as? [[String: Any]] {
+                steps = rawSteps.compactMap { dict in
+                    guard let id = dict["id"] as? String,
+                          let title = dict["title"] as? String else { return nil }
+                    let subtitle = (dict["subtitle"] as? String) ?? ""
+                    return SeparationStepProgress(id: id, title: title, subtitle: subtitle)
+                }
+            }
         case "progress":
             if let pct = json["percent"] as? Double {
                 progress = pct
@@ -616,8 +627,30 @@ final class SeparationRunner: ObservableObject {
             if let msg = json["message"] as? String {
                 statusMessage = msg
             }
+            if let st = json["stage"] as? String,
+               let idx = steps.firstIndex(where: { $0.id == st }) {
+                for prev in 0..<idx {
+                    if steps[prev].status != .completed {
+                        steps[prev].status = .completed
+                        steps[prev].progress = 1.0
+                        if steps[prev].detail == "Waiting…" {
+                            steps[prev].detail = "Completed"
+                        }
+                    }
+                }
+                let stagePct = (json["stagePercent"] as? Double) ?? steps[idx].progress
+                steps[idx].progress = min(1.0, max(0.0, stagePct))
+                if let msg = json["message"] as? String {
+                    steps[idx].detail = msg
+                }
+                steps[idx].status = stagePct >= 1.0 ? .completed : .active
+            }
         case "complete":
             progress = 1.0
+            for idx in steps.indices {
+                steps[idx].progress = 1.0
+                steps[idx].status = .completed
+            }
             isRunning = false
             currentOutputDir = nil
             statusMessage = "Completed!"

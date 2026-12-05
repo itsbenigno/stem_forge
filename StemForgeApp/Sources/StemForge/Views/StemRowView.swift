@@ -2,7 +2,7 @@ import SwiftUI
 
 struct StemRowView: View {
     @ObservedObject var stem: StemTrack
-    let currentTime: Double
+    let clock: PlaybackClock
     let duration: Double
     let anySoloActive: Bool
     let onSeek: (Double) -> Void
@@ -129,7 +129,8 @@ struct StemRowView: View {
                 peaks: stem.peaks,
                 color: stem.kind.color,
                 isAudible: isAudible,
-                progress: duration > 0 ? currentTime / duration : 0,
+                clock: clock,
+                duration: duration,
                 onSeekFraction: { frac in
                     onSeek(frac * duration)
                 }
@@ -266,13 +267,15 @@ private struct WaveformCanvas: View {
     let peaks: [Float]
     let color: Color
     let isAudible: Bool
-    let progress: Double
+    @ObservedObject var clock: PlaybackClock
+    let duration: Double
     let onSeekFraction: (Double) -> Void
 
     @StateObject private var dragState = WaveformDragState()
 
     private var displayedProgress: Double {
-        dragState.dragProgress ?? progress
+        if let drag = dragState.dragProgress { return drag }
+        return duration > 0 ? clock.currentTime / duration : 0
     }
 
     var body: some View {

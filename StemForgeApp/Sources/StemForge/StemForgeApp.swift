@@ -60,7 +60,7 @@ struct StemForgeApp: App {
             CommandGroup(replacing: .appInfo) {
                 Button("About StemForge") {
                     let credits = NSAttributedString(
-                        string: "Open-source Apple Silicon stem separator & mixer.\n\nPowered by Meta HTDemucs 6s (MIT), BS-RoFormer, UVR-MDX-NET (MIT), and audio-separator (MIT).\n\n© 2026 Benigno Ansanelli — MIT License",
+                        string: "Open-source Apple Silicon stem separator & mixer.\n\nPowered by BS-RoFormer-SW, BS-RoFormer 1297, Meta HTDemucs 6s (MIT), UVR-MDX-NET (MIT), and audio-separator (MIT).\n\n© 2026 Benigno Ansanelli — MIT License",
                         attributes: [
                             .font: NSFont.systemFont(ofSize: 11),
                             .foregroundColor: NSColor.secondaryLabelColor,

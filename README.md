@@ -2,20 +2,22 @@
 
 A native macOS (SwiftUI + `AVAudioEngine`) audio source separation and multi-track stem remixing application built for **Apple Silicon**.
 
-Load any **MP3, FLAC, WAV, M4A, AIFF, AAC, or OGG** file, isolate stems using state-of-the-art open-source models (or a **Best-of-3 Ensemble**), preview individual stems in real time, and export a custom mix containing only the instruments you want (e.g. *Vocals + Piano*, *Piano + Guitar*, *A Cappella*, or *Karaoke*).
+Load any **MP3, FLAC, WAV, M4A, AIFF, AAC, or OGG** file, isolate stems using state-of-the-art open-source models (**BS-RoFormer-SW**, **BS-RoFormer 1297**, **Meta HTDemucs 6s**, and **UVR-MDX-NET Inst HQ 3**), preview individual stems in real time, and export a custom mix containing only the instruments you want (e.g. *Vocals + Piano*, *Piano + Guitar*, *A Cappella*, or *Karaoke*).
 
 ---
 
 ## Features
 
-- **Multi-Model & Ensemble Separation (Apple Silicon MPS / CoreML)**
-  Switch between individual models or ensembles directly from the sidebar:
-  1. **Best-of-3 Ensemble (6 Stems)** — Combines **BS-RoFormer**, **UVR-MDX-NET-Inst_HQ_3**, and **Meta HTDemucs 6s**, using STFT bleed masking to clean vocal bleed from `Drums`, `Bass`, `Guitar`, `Piano`, and `Other`.
-  2. **Fast Ensemble (HTDemucs 6s + MDX-Net)** — Fast 6-stem separation with MDX-Net vocal/instrumental bleed reduction.
-  3. **HTDemucs 6-Stem Only** — Meta's 6-stem model (`Vocals`, `Drums`, `Bass`, `Guitar`, `Piano`, `Other`).
-  4. **BS-RoFormer Only (2 Stems)** — SOTA `model_bs_roformer_ep_317_sdr_12.9755.ckpt` (`Vocals` + `Instrumental`).
-  5. **MDX-Net Inst HQ 3 Only (2 Stems)** — Fast UVR ONNX separation (`Vocals` + `Instrumental`).
-  6. **Vocals + Inst Pro (2 Stems)** — BS-RoFormer + MDX-Net ensemble.
+- **State-of-the-Art Open-Source Separation (Apple Silicon MPS / ONNX)**
+  Choose from clear `Fast`, `Best Quality`, and `Studio (A/B Compare)` modes directly in the sidebar, with **live per-model progress bars** during download and chunk-by-chunk inference:
+  - **6 Stems (`Vocals`, `Drums`, `Bass`, `Guitar`, `Piano`, `Other`)**
+    1. **6 Stems — Fast** — Powered by **Meta HTDemucs 6s** (`htdemucs_6s`) for quick previews on Apple Silicon.
+    2. **6 Stems — Best Quality** *(Default)* — Powered by **BS-RoFormer-SW** (`BS-Roformer-SW.ckpt`), the open-source SOTA 6-stem Band-Split RoPE Transformer with crisp `Guitar` and `Piano` separation.
+    3. **6 Stems — Studio (A/B Compare)** — Runs **BS-RoFormer-SW**, **BS-RoFormer 1297**, and **Meta HTDemucs 6s** as pure, unblended outputs so you can live-switch and pick the cleanest model per stem during playback.
+  - **2 Stems (`Vocals` + `Instrumental`)**
+    4. **2 Stems — Fast** — Powered by **UVR-MDX-NET Inst HQ 3** (`UVR-MDX-NET-Inst_HQ_3.onnx`) for the fastest 2-stem split.
+    5. **2 Stems — Best Quality** — Powered by **BS-RoFormer 1297** (`model_bs_roformer_ep_317_sdr_12.9755.ckpt`, SDR 12.98 dB) for studio-grade A Cappella and Karaoke splits.
+    6. **2 Stems — Studio (A/B Compare)** — Runs **BS-RoFormer 1297** and **UVR-MDX-NET Inst HQ 3** side-by-side as pure outputs for live A/B comparison.
 - **Native macOS Multi-Track Mixer**
   - Sample-accurate synchronized playback via `AVAudioEngine`.
   - Per-stem **Include/Exclude** checkboxes, **Mute (`M`)**, **Solo (`S`)**, **Volume** (with dB readout), **Pan (`L`/`R`)**, live VU peak meters, and interactive click-and-drag waveforms.
@@ -76,7 +78,8 @@ chmod +x build_dmg.sh
 This project is licensed under the **MIT License** — Copyright (c) 2026 **Benigno Ansanelli**. See [LICENSE](LICENSE) for details.
 
 ### Open-Source Models & Libraries Used
+- **BS-RoFormer-SW (`BS-Roformer-SW.ckpt`)** — Architecture MIT; community 6-stem checkpoint downloaded on demand
+- **BS-RoFormer 1297 (`model_bs_roformer_ep_317_sdr_12.9755.ckpt`)** — Architecture MIT; community 2-stem vocal checkpoint downloaded on demand
 - **Meta HTDemucs (`htdemucs_6s`)** — MIT License
-- **audio-separator** — MIT License
 - **Ultimate Vocal Remover (`UVR-MDX-NET-Inst_HQ_3`)** — MIT-compatible attribution to UVR / Anjok07
-- **BS-RoFormer (`model_bs_roformer_ep_317_sdr_12.9755.ckpt`)** — Architecture MIT; community checkpoint downloaded on demand
+- **audio-separator** — MIT License
